@@ -1,9 +1,9 @@
-import '../../features/manager_portal/data/repositories/customer_repository.dart';
+﻿import '../../features/manager_portal/data/repositories/customer_repository.dart';
 import '../../features/manager_portal/data/repositories/billing_repository.dart';
 import '../../features/manager_portal/data/repositories/staff_repository.dart';
 import '../../features/vendor_portal/data/repositories/delivery_repository.dart';
-import '../../features/manager_portal/presentation/screens/milk_types_screen.dart';
-// ── Vendor Model ─────────────────────────────────────────────────────────
+import '../../features/manager_portal/presentation/screens/catalog_setup/milk_types_screen.dart';
+// â”€â”€ Vendor Model â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 class VendorModel {
   final String id;
   final String businessName;
@@ -32,7 +32,7 @@ class VendorModel {
 class MockDataStore {
   MockDataStore._();
 
-  // ── Mock Vendors mapped to Localities ────────────────────────────────────
+  // â”€â”€ Mock Vendors mapped to Localities â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static final List<VendorModel> vendors = [
     const VendorModel(
       id: 'vendor-1',
@@ -98,19 +98,40 @@ class MockDataStore {
     );
   }
 
-  // ── Milk (Standard Rate) ────────────────────────────────────────────────
+  // â”€â”€ Milk & Dairy Products (Standard Rates) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static double milkPricePerLiter = 50.0;
   static final List<MilkTypeModel> milkTypes = [
     const MilkTypeModel(
       id: 'mt-1',
       vendorId: 'vendor-1',
-      name: 'Milk',
+      name: 'Pure Cow Milk',
       pricePerLiter: 50.0,
+      isActive: true,
+    ),
+    const MilkTypeModel(
+      id: 'mt-2',
+      vendorId: 'vendor-1',
+      name: 'Pure Buffalo Milk',
+      pricePerLiter: 65.0,
+      isActive: true,
+    ),
+    const MilkTypeModel(
+      id: 'mt-3',
+      vendorId: 'vendor-1',
+      name: 'Country / A2 Cow Milk',
+      pricePerLiter: 80.0,
+      isActive: true,
+    ),
+    const MilkTypeModel(
+      id: 'mt-4',
+      vendorId: 'vendor-1',
+      name: 'Fresh Farm Curd (Thayir)',
+      pricePerLiter: 40.0,
       isActive: true,
     ),
   ];
 
-  // ── Customers ───────────────────────────────────────────────────────────
+  // â”€â”€ Customers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static final List<CustomerModel> customers = [
     CustomerModel(
       id: 'c-1',
@@ -212,7 +233,7 @@ class MockDataStore {
     ),
   ];
 
-  // ── Today's Deliveries ───────────────────────────────────────────────────
+  // â”€â”€ Today's Deliveries â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static final List<DeliveryModel> deliveries = [
     DeliveryModel(
       id: 'del-1',
@@ -307,7 +328,7 @@ class MockDataStore {
     ),
   ];
 
-  // ── Monthly Bills ────────────────────────────────────────────────────────
+  // â”€â”€ Monthly Bills â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static final List<BillModel> bills = [
     BillModel(
       id: 'bill-1',
@@ -378,7 +399,7 @@ class MockDataStore {
     ),
   ];
 
-  // ── Staff / Delivery Boys ────────────────────────────────────────────────
+  // â”€â”€ Staff / Delivery Boys â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static final List<StaffModel> staff = [
     StaffModel(
       id: 's-1',
@@ -409,7 +430,7 @@ class MockDataStore {
     ),
   ];
 
-  // ── Helper Methods ───────────────────────────────────────────────────────
+  // â”€â”€ Helper Methods â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   static Map<String, dynamic> getDashboardStats() {
     double morningLiters = 0;
     double revenueToday = 0;

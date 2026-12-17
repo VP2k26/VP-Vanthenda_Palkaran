@@ -26,6 +26,8 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
   static const Color _subText = Color(0xFF6E5647);
 
   String _selectedSession = 'all'; // 'all', 'morning', 'evening'
+  String _selectedStaffFilter = 'all'; // 'all', 'unassigned', or staffId
+  bool _isReordering = false;
 
   @override
   void initState() {
@@ -69,7 +71,6 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
       error: (e, _) => ManagerScaffold(
         title: "Today's Route",
         subtitle: dateFormatted,
-        currentNavIndex: 1,
         body: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -129,18 +130,27 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
             .where((d) => d.isDelivered)
             .fold<double>(0.0, (sum, d) => sum + d.effectiveQuantity);
 
-        final filteredList = _selectedSession == 'all'
+        final sessionFiltered = _selectedSession == 'all'
             ? deliveries
             : deliveries.where((d) => d.session == _selectedSession).toList();
 
+        final filteredList = sessionFiltered.where((d) {
+          if (_selectedStaffFilter == 'all') return true;
+          if (_selectedStaffFilter == 'unassigned') return d.staffId == null;
+          return d.staffId == _selectedStaffFilter;
+        }).toList();
+
         // Sort strictly by route sequence for stop-by-stop road path
         filteredList.sort((a, b) => a.routeSequence.compareTo(b.routeSequence));
+
+        final activeStaffList = MockDataStore.staff
+            .where((s) => s.isActive)
+            .toList();
 
         return ManagerScaffold(
           title: "Today's Route",
           subtitle:
               '$dateFormatted • $completedStops/$totalStops Done (${deliveredLiters.toStringAsFixed(1)}L / ${totalLiters.toStringAsFixed(1)}L)',
-          currentNavIndex: 1,
           actions: [
             // ── Auto-Sync Live Status Pill ───────────────────────────
             Container(
@@ -301,7 +311,64 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+
+              // ── Staff / Route Assignment Filter & Reorder Toggle ─────
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    _buildStaffFilterChip(label: 'All Staff', value: 'all'),
+                    const SizedBox(width: 6),
+                    ...activeStaffList.map(
+                      (s) => Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: _buildStaffFilterChip(
+                          label: s.name,
+                          value: s.id,
+                        ),
+                      ),
+                    ),
+                    _buildStaffFilterChip(
+                      label: 'Unassigned',
+                      value: 'unassigned',
+                    ),
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: Icon(
+                        _isReordering
+                            ? Icons.check_rounded
+                            : Icons.swap_vert_rounded,
+                        size: 16,
+                        color: _isReordering
+                            ? const Color(0xFFFFF3AB)
+                            : _darkBrown,
+                      ),
+                      label: Text(
+                        _isReordering ? 'Done Reorder' : 'Reorder',
+                        style: GoogleFonts.outfit(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: _isReordering
+                              ? const Color(0xFFFFF3AB)
+                              : _darkBrown,
+                        ),
+                      ),
+                      backgroundColor: _isReordering
+                          ? _darkBrown
+                          : Colors.white.withValues(alpha: 0.75),
+                      side: const BorderSide(color: Color(0x334A2E18)),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _isReordering = !_isReordering);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
 
               // ── Connected Timeline Route List ────────────────────────
               Expanded(
@@ -316,6 +383,74 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
                           ),
                         ),
                       )
+                    : _isReordering
+                    ? ReorderableListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
+                        itemCount: filteredList.length,
+                        onReorder: (oldIndex, newIndex) async {
+                          final reordered = List<DeliveryModel>.from(
+                            filteredList,
+                          );
+                          if (newIndex > oldIndex) newIndex -= 1;
+                          final moved = reordered.removeAt(oldIndex);
+                          reordered.insert(newIndex, moved);
+                          await ref
+                              .read(deliveryNotifierProvider.notifier)
+                              .reorderRouteStops(
+                                reordered.map((d) => d.id).toList(),
+                              );
+                        },
+                        itemBuilder: (context, index) {
+                          final d = filteredList[index];
+                          final cust = MockDataStore.customers.firstWhere(
+                            (c) => c.id == d.customerId,
+                            orElse: () => MockDataStore.customers.first,
+                          );
+                          return Card(
+                            key: ValueKey(d.id),
+                            margin: const EdgeInsets.only(bottom: 8),
+                            color: const Color(0xFFFAF6EE),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: const BorderSide(color: Color(0x334A2E18)),
+                            ),
+                            child: ListTile(
+                              leading: CircleAvatar(
+                                backgroundColor: _darkBrown,
+                                foregroundColor: const Color(0xFFFFF3AB),
+                                radius: 16,
+                                child: Text(
+                                  '#${index + 1}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              title: Text(
+                                cust.name,
+                                style: GoogleFonts.fraunces(
+                                  fontWeight: FontWeight.w700,
+                                  color: _darkBrown,
+                                ),
+                              ),
+                              subtitle: Text(
+                                d.streetNote ?? cust.address,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.outfit(
+                                  fontSize: 12,
+                                  color: _subText,
+                                ),
+                              ),
+                              trailing: const Icon(
+                                Icons.drag_handle_rounded,
+                                color: _darkBrown,
+                              ),
+                            ),
+                          );
+                        },
+                      )
                     : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
                         physics: const BouncingScrollPhysics(),
@@ -324,11 +459,17 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
                           final delivery = filteredList[index];
                           final isFirst = index == 0;
                           final isLast = index == filteredList.length - 1;
+                          final assignedStaff = MockDataStore.staff
+                              .where((s) => s.id == delivery.staffId)
+                              .firstOrNull;
 
                           return _SequentialRouteItem(
                             delivery: delivery,
+                            assignedStaffName: assignedStaff?.name,
                             isFirst: isFirst,
                             isLast: isLast,
+                            onAssignStaff: () =>
+                                _showAssignStaffSheet(context, delivery),
                             onToggleDone: () {
                               HapticFeedback.lightImpact();
                               ref
@@ -383,13 +524,153 @@ class _DeliveryRoutesScreenState extends ConsumerState<DeliveryRoutesScreen> {
       ),
     );
   }
+
+  Widget _buildStaffFilterChip({required String label, required String value}) {
+    final isSelected = _selectedStaffFilter == value;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: GoogleFonts.outfit(
+          fontSize: 11.5,
+          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+          color: isSelected ? const Color(0xFFFFF3AB) : _darkBrown,
+        ),
+      ),
+      selected: isSelected,
+      selectedColor: _darkBrown,
+      backgroundColor: Colors.white.withValues(alpha: 0.7),
+      side: BorderSide(
+        color: isSelected ? _darkBrown : const Color(0x334A2E18),
+      ),
+      showCheckmark: false,
+      onSelected: (_) => setState(() => _selectedStaffFilter = value),
+    );
+  }
+
+  Future<void> _showAssignStaffSheet(
+    BuildContext context,
+    DeliveryModel delivery,
+  ) async {
+    final routeCtrl = TextEditingController(text: delivery.routeName ?? '');
+    String? selectedStaffId = delivery.staffId;
+    final activeStaff = MockDataStore.staff.where((s) => s.isActive).toList();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFFF7F2E7),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            18,
+            20,
+            MediaQuery.of(ctx).viewInsets.bottom + 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Assign Stop #${delivery.routeSequence}',
+                style: GoogleFonts.fraunces(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: _darkBrown,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: routeCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Route Name',
+                  hintText: 'e.g. Route 1 · 4th Main',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Assign Delivery Staff',
+                style: GoogleFonts.outfit(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: _mediumBrown,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Unassigned'),
+                    selected: selectedStaffId == null,
+                    onSelected: (_) =>
+                        setModalState(() => selectedStaffId = null),
+                  ),
+                  ...activeStaff.map(
+                    (s) => ChoiceChip(
+                      label: Text(s.name),
+                      selected: selectedStaffId == s.id,
+                      onSelected: (_) =>
+                          setModalState(() => selectedStaffId = s.id),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _darkBrown,
+                    foregroundColor: const Color(0xFFFFF3AB),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () async {
+                    await ref
+                        .read(deliveryNotifierProvider.notifier)
+                        .assignStopToStaff(
+                          deliveryId: delivery.id,
+                          staffId: selectedStaffId,
+                          routeName: routeCtrl.text.trim().isEmpty
+                              ? null
+                              : routeCtrl.text.trim(),
+                        );
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text(
+                    'Save Assignment',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    routeCtrl.dispose();
+  }
 }
 
 // ── Connected Timeline Route Item (Stop-by-Stop Line) ──────────────────────
 class _SequentialRouteItem extends StatelessWidget {
   final DeliveryModel delivery;
+  final String? assignedStaffName;
   final bool isFirst;
   final bool isLast;
+  final VoidCallback onAssignStaff;
   final VoidCallback onToggleDone;
   final Function(String phone) onCall;
   final Function(String phone, String name) onWhatsApp;
@@ -400,8 +681,10 @@ class _SequentialRouteItem extends StatelessWidget {
 
   const _SequentialRouteItem({
     required this.delivery,
+    this.assignedStaffName,
     required this.isFirst,
     required this.isLast,
+    required this.onAssignStaff,
     required this.onToggleDone,
     required this.onCall,
     required this.onWhatsApp,
@@ -677,38 +960,46 @@ class _SequentialRouteItem extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEBE5D6),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.water_drop_outlined,
-                              size: 14,
-                              color: _darkBrown,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              isOnVacation
-                                  ? '0.0L (Paused)'
-                                  : isExtraMilk
-                                  ? '${delivery.effectiveQuantity}L (Base ${delivery.quantity}L + Extra ${delivery.extraMilkQty}L)'
-                                  : '${delivery.quantity}L Milk',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEBE5D6),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.water_drop_outlined,
+                                size: 14,
                                 color: _darkBrown,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  isOnVacation
+                                      ? '0.0L (Paused)'
+                                      : isExtraMilk
+                                      ? '${delivery.effectiveQuantity}L (Base ${delivery.quantity}L + Extra ${delivery.extraMilkQty}L)'
+                                      : '${delivery.quantity}L Milk',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: _darkBrown,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         isOnVacation
                             ? '₹0'
@@ -720,6 +1011,51 @@ class _SequentialRouteItem extends StatelessWidget {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+
+                  // ── Route & Assigned Staff Chip ──────────────────────
+                  InkWell(
+                    key: ValueKey('assign-stop-${delivery.id}'),
+                    onTap: onAssignStaff,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0x334A2E18)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.person_outline_rounded,
+                            size: 14,
+                            color: _darkBrown,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              delivery.routeName != null &&
+                                      delivery.routeName!.isNotEmpty
+                                  ? '${delivery.routeName} · ${assignedStaffName ?? "Unassigned"}'
+                                  : (assignedStaffName ?? 'Assign Staff'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: _darkBrown,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 10),
 

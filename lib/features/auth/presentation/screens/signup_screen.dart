@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
@@ -8,10 +9,23 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../providers/auth_provider.dart';
+import '../widgets/auth_error_banner.dart';
+import '../../../../core/errors/auth_failure.dart';
+import '../../../../core/localization/app_localizations.dart';
+import '../../../../core/localization/localization_provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/gradient_background.dart';
 import '../../../../core/routing/app_routes.dart';
+import '../../../../core/validators/email_typo_banner.dart';
+import '../../../../core/validators/email_typo_detector.dart';
+import '../../../../core/validators/email_validator.dart';
+import '../../../../core/validators/input_normalizer.dart';
+import '../../../../core/validators/mobile_validator.dart';
+import '../../../../core/validators/password_strength_line.dart';
+import '../../../../core/validators/password_validator.dart';
+import '../../../customer_portal/presentation/providers/customer_profile_provider.dart';
 import '../../../manager_portal/presentation/providers/operating_mode_provider.dart';
+import '../../../manager_portal/presentation/screens/catalog_setup/vendor_setup_screen.dart';
 
 class SignupScreen extends ConsumerStatefulWidget {
   const SignupScreen({super.key});
@@ -27,16 +41,32 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
 
+  final _usernameFocusNode = FocusNode();
+  final _phoneFocusNode = FocusNode();
+  final _emailFocusNode = FocusNode();
+  final _passwordFocusNode = FocusNode();
+
+  final _usernameFieldKey = GlobalKey<FormFieldState<String>>();
+  final _phoneFieldKey = GlobalKey<FormFieldState<String>>();
+  final _emailFieldKey = GlobalKey<FormFieldState<String>>();
+  final _passwordFieldKey = GlobalKey<FormFieldState<String>>();
+
+  final _typoTracker = EmailTypoTracker();
+
   // Manager-Specific Business Details Controllers
-  final _dairyNameController =
-      TextEditingController(text: 'Sri Krishna Dairy & Milk Supply');
-  final _addressController =
-      TextEditingController(text: '14, North Car Street, Triplicane, Chennai');
-  final _upiIdController =
-      TextEditingController(text: 'srikrishna.dairy@okaxis');
-  double _cowRate = 54.0;
-  double _buffaloRate = 64.0;
-  BusinessOperatingMode _operatingMode = BusinessOperatingMode.solo;
+  final _dairyNameController = TextEditingController(
+    text: 'Sri Krishna Dairy & Milk Supply',
+  );
+  final _addressController = TextEditingController(
+    text: '14, North Car Street, Triplicane, Chennai',
+  );
+  final _upiIdController = TextEditingController(
+    text: 'srikrishna.dairy@okaxis',
+  );
+  final double _cowRate = 54.0;
+  final double _buffaloRate = 64.0;
+  final BusinessOperatingMode _operatingMode = BusinessOperatingMode.solo;
+  CustomerGender _customerGender = CustomerGender.male;
 
   final _formKey = GlobalKey<FormState>();
 
@@ -50,6 +80,10 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
   bool _obscurePassword = true;
   bool _agreeToTerms = false;
   bool _emailSent = false;
+  bool _businessSetupDone = false;
+  int _resendCooldown = 0;
+  String? _resendInfoMessage;
+  Timer? _resendTimer;
 
   // Custom Warm Brown Palette linked to AppColors
   static const Color _brandBrown = AppColors.brandBrown;
@@ -70,15 +104,99 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     }
   }
 
+  void _onFieldChanged() {
+    if (!mounted) return;
+    ref.read(authNotifierProvider.notifier).clearError();
+    setState(() {});
+  }
+
+  void _startResendCooldown() {
+    _resendTimer?.cancel();
+    setState(() => _resendCooldown = 60);
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || _resendCooldown <= 1) {
+        timer.cancel();
+        if (mounted) setState(() => _resendCooldown = 0);
+      } else {
+        setState(() => _resendCooldown--);
+      }
+    });
+  }
+
+  Future<void> _onResendVerification() async {
+    if (_resendCooldown > 0) return;
+    final ok = await ref
+        .read(authNotifierProvider.notifier)
+        .resendVerificationEmail(email: _emailController.text.trim());
+    if (!mounted) return;
+    if (ok) {
+      _startResendCooldown();
+      final lang = ref.read(languageProvider);
+      setState(() {
+        _resendInfoMessage =
+            AppLocalizations.tr(lang, 'auth_verification_resent_msg');
+      });
+    }
+  }
+
+  bool get _areAllFieldsFilled =>
+      _usernameController.text.trim().isNotEmpty &&
+      AppMobileValidator.validate(_phoneController.text).isValid &&
+      AppEmailValidator.validate(_emailController.text).isValid &&
+      AppPasswordValidator.validate(_passwordController.text).isValid &&
+      (_selectedRole != 'manager' || _businessSetupDone) &&
+      _agreeToTerms;
+
   @override
   void initState() {
     super.initState();
     _ensureAnimationInitialized();
+    _usernameController.addListener(_onFieldChanged);
+    _phoneController.addListener(_onFieldChanged);
+    _emailController.addListener(_onEmailChanged);
+    _passwordController.addListener(_onFieldChanged);
+
+    _usernameFocusNode.addListener(() {
+      if (!_usernameFocusNode.hasFocus &&
+          _usernameController.text.trim().isNotEmpty) {
+        _usernameFieldKey.currentState?.validate();
+      }
+    });
+    _phoneFocusNode.addListener(() {
+      if (!_phoneFocusNode.hasFocus &&
+          _phoneController.text.trim().isNotEmpty) {
+        _phoneFieldKey.currentState?.validate();
+      }
+    });
+    _emailFocusNode.addListener(() {
+      if (!_emailFocusNode.hasFocus &&
+          _emailController.text.trim().isNotEmpty) {
+        _emailFieldKey.currentState?.validate();
+        setState(() {
+          _typoTracker.evaluate(_emailController.text);
+        });
+      }
+    });
+    _passwordFocusNode.addListener(() {
+      if (!_passwordFocusNode.hasFocus && _passwordController.text.isNotEmpty) {
+        _passwordFieldKey.currentState?.validate();
+      }
+    });
+  }
+
+  void _onEmailChanged() {
+    _typoTracker.evaluate(_emailController.text);
+    _onFieldChanged();
   }
 
   @override
   void dispose() {
+    _resendTimer?.cancel();
     _liquidAnimController?.dispose();
+    _usernameFocusNode.dispose();
+    _phoneFocusNode.dispose();
+    _emailFocusNode.dispose();
+    _passwordFocusNode.dispose();
     _usernameController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
@@ -104,7 +222,9 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
   void _onSkipForTesting() {
     HapticFeedback.lightImpact();
     if (_selectedRole == 'manager') {
-      ref.read(businessProfileProvider.notifier).updateProfile(
+      ref
+          .read(businessProfileProvider.notifier)
+          .updateProfile(
             BusinessProfileState(
               dairyName: _dairyNameController.text.trim().isEmpty
                   ? 'Sri Krishna Dairy & Milk Supply'
@@ -115,8 +235,12 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
               phone: _phoneController.text.trim().isEmpty
                   ? '+91 98765 43210'
                   : _phoneController.text.trim(),
-              address: _addressController.text.trim(),
-              upiId: _upiIdController.text.trim(),
+              address: _addressController.text.trim().isEmpty
+                  ? '14, North Car Street, Triplicane, Chennai'
+                  : _addressController.text.trim(),
+              upiId: _upiIdController.text.trim().isEmpty
+                  ? 'srikrishna.dairy@okaxis'
+                  : _upiIdController.text.trim(),
               cowMilkRate: _cowRate,
               buffaloMilkRate: _buffaloRate,
               operatingMode: _operatingMode,
@@ -124,67 +248,54 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
           );
       context.go(AppRoutes.dashboard);
     } else if (_selectedRole == 'vendor') {
-      context.go(AppRoutes.delivery);
+      context.go(AppRoutes.staffHome);
     } else {
+      ref
+          .read(customerProfileProvider.notifier)
+          .updateProfile(
+            fullName: _usernameController.text.trim().isEmpty
+                ? (_customerGender == CustomerGender.female
+                      ? 'Priya Sundar'
+                      : 'Sundar Rajan')
+                : _usernameController.text.trim(),
+            phone: _phoneController.text.trim().isEmpty
+                ? '+91 98401 98765'
+                : _phoneController.text.trim(),
+            email: _emailController.text.trim().isEmpty
+                ? 'customer@gmail.com'
+                : _emailController.text.trim(),
+            address: '12/4, North Car Street, Triplicane, Chennai 600005',
+            gateNote: 'Leave bottles in wire basket outside grill gate',
+            gender: _customerGender,
+          );
       context.go(AppRoutes.customerHome);
     }
   }
 
   Future<void> _onSignUp() async {
-    String destinationRoute;
-    switch (_selectedRole) {
-      case 'manager':
-        // Save manager's business profile & operating model into state
-        ref.read(businessProfileProvider.notifier).updateProfile(
-              BusinessProfileState(
-                dairyName: _dairyNameController.text.trim().isEmpty
-                    ? 'Sri Krishna Dairy & Milk Supply'
-                    : _dairyNameController.text.trim(),
-                ownerName: _usernameController.text.trim().isEmpty
-                    ? 'Sundar Rajan'
-                    : _usernameController.text.trim(),
-                phone: _phoneController.text.trim().isEmpty
-                    ? '+91 98765 43210'
-                    : _phoneController.text.trim(),
-                address: _addressController.text.trim(),
-                upiId: _upiIdController.text.trim(),
-                cowMilkRate: _cowRate,
-                buffaloMilkRate: _buffaloRate,
-                operatingMode: _operatingMode,
-              ),
-            );
-        destinationRoute = AppRoutes.setupProfile; // → 3-step wizard first
-        break;
-      case 'vendor':
-        destinationRoute = AppRoutes.delivery; // Vendor / Delivery Portal
-        break;
-      case 'customer':
-      default:
-        destinationRoute = AppRoutes.customerHome; // Customer Portal
-        break;
+    if (!_formKey.currentState!.validate()) {
+      if (_usernameFieldKey.currentState?.hasError ?? false) {
+        _usernameFocusNode.requestFocus();
+      } else if (_phoneFieldKey.currentState?.hasError ?? false) {
+        _phoneFocusNode.requestFocus();
+      } else if (_emailFieldKey.currentState?.hasError ?? false) {
+        _emailFocusNode.requestFocus();
+      } else if (_passwordFieldKey.currentState?.hasError ?? false) {
+        _passwordFocusNode.requestFocus();
+      }
+      return;
     }
 
-    // Optional background register if credentials entered
-    if (_emailController.text.trim().isNotEmpty &&
-        _passwordController.text.isNotEmpty) {
-      ref
-          .read(authNotifierProvider.notifier)
-          .signUp(
-            email: _emailController.text.trim(),
-            password: _passwordController.text,
-            username: _usernameController.text.trim(),
-            phone: _phoneController.text.trim(),
-            role: _selectedRole,
-          );
+    // Require explicit user acknowledgement if a domain typo suggestion is active.
+    _typoTracker.evaluate(_emailController.text);
+    if (_typoTracker.hasUnacknowledgedSuggestion) {
+      setState(() {
+        _typoTracker.requiresAcknowledgement = true;
+      });
+      _emailFocusNode.requestFocus();
+      return;
     }
 
-    if (mounted) {
-      context.go(destinationRoute);
-    }
-
-    /*
-    // ── PRODUCTION SUPABASE AUTH MODE (Uncomment when ready) ──────────
-    if (!_formKey.currentState!.validate()) return;
     if (!_agreeToTerms) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -195,25 +306,81 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
       return;
     }
 
+    final normalizedEmail =
+        AppEmailValidator.validate(_emailController.text).normalizedValue ??
+        _emailController.text.trim();
+    final normalizedPhone =
+        AppMobileValidator.normalizeToE164(_phoneController.text) ??
+        _phoneController.text.trim();
+
+    switch (_selectedRole) {
+      case 'manager':
+        // Preserve any 3-step business details already filled, while syncing signup name/email/phone
+        final existing = ref.read(businessProfileProvider);
+        final updatedManagerProfile = existing.copyWith(
+          ownerName: _usernameController.text.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
+        );
+        ref
+            .read(businessProfileProvider.notifier)
+            .updateProfile(updatedManagerProfile);
+        await ref
+            .read(vendorProfileRepositoryProvider)
+            .savePendingProfileForEmail(normalizedEmail, updatedManagerProfile);
+        break;
+      case 'vendor':
+        break;
+      case 'customer':
+      default:
+        ref
+            .read(customerProfileProvider.notifier)
+            .updateProfile(
+              fullName: _usernameController.text.trim().isEmpty
+                  ? (_customerGender == CustomerGender.female
+                        ? 'Priya Sundar'
+                        : 'Sundar Rajan')
+                  : _usernameController.text.trim(),
+              phone: normalizedPhone.isEmpty ? '+919840198765' : normalizedPhone,
+              email: normalizedEmail.isEmpty
+                  ? 'customer@gmail.com'
+                  : normalizedEmail,
+              address: '12/4, North Car Street, Triplicane, Chennai 600005',
+              gateNote: 'Leave bottles in wire basket outside grill gate',
+              gender: _customerGender,
+            );
+        break;
+    }
+
     final route = await ref.read(authNotifierProvider.notifier).signUp(
-          email: _emailController.text.trim(),
+          email: normalizedEmail,
           password: _passwordController.text,
           username: _usernameController.text.trim(),
-          phone: _phoneController.text.trim(),
+          phone: normalizedPhone,
           role: _selectedRole,
         );
 
     if (!mounted) return;
     if (route != null) {
-      context.go(route);
+      if (_selectedRole == 'customer') {
+        context.go(AppRoutes.customerSelectVendor);
+      } else if (_selectedRole == 'manager') {
+        await ref.read(businessProfileProvider.notifier).syncCurrentToBackend();
+        if (!mounted) return;
+        if (_businessSetupDone) {
+          context.go(AppRoutes.dashboard);
+        } else {
+          context.go(route);
+        }
+      } else {
+        context.go(route);
+      }
     } else {
       final hasError = ref.read(authNotifierProvider).hasError;
       if (!hasError) {
         setState(() => _emailSent = true);
       }
     }
-    // ─────────────────────────────────────────────────────────────────
-    */
   }
 
   @override
@@ -227,7 +394,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // ── Top Bar with Back arrow & Circular Brand Logo + Skip ───
+              // Ã¢â€â‚¬Ã¢â€â‚¬ Top Bar with Back arrow & Circular Brand Logo + Skip Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -255,10 +422,13 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                         TextButton.icon(
                           onPressed: _onSkipForTesting,
                           style: TextButton.styleFrom(
-                            backgroundColor:
-                                const Color(0xFFFFF3AB).withValues(alpha: 0.65),
+                            backgroundColor: const Color(
+                              0xFFFFF3AB,
+                            ).withValues(alpha: 0.65),
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 9, vertical: 4),
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             shape: RoundedRectangleBorder(
@@ -318,11 +488,13 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                 ),
               ),
 
-              // ── Main Content Area (Perfect Mobile Fit) ────────────
+              // Ã¢â€â‚¬Ã¢â€â‚¬ Main Content Area (Perfect Mobile Fit) Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
               Expanded(
                 child: Center(
                   child: SingleChildScrollView(
                     physics: const ClampingScrollPhysics(),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 18,
                       vertical: 4,
@@ -343,7 +515,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     );
   }
 
-  // ── Main Frosted Translucent Dairy Card ───────────────────────────
+  // Ã¢â€â‚¬Ã¢â€â‚¬ Main Frosted Translucent Dairy Card Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
   Widget _buildDairyCard(AsyncValue<void> authState, bool isLoading) {
     return Container(
       decoration: BoxDecoration(
@@ -368,7 +540,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // ── Dairy Brand Illustration / Logo ─────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Dairy Brand Illustration / Logo Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             SizedBox(
               width: 100,
               height: 74,
@@ -403,7 +575,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
             const SizedBox(height: 2),
 
-            // ── Brand Title ─────────────────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Brand Title Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             Text(
               'Dairy Daily',
               style: GoogleFonts.fraunces(
@@ -415,7 +587,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
             const SizedBox(height: 2),
 
-            // ── Subtitle ────────────────────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Subtitle Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             Text(
               'CREATE YOUR ACCOUNT',
               style: GoogleFonts.inter(
@@ -427,12 +599,14 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
             const SizedBox(height: 12),
 
-            // ── 3-Role Liquid Gooey Stretchy Selector ────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ 3-Role Liquid Gooey Stretchy Selector Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             _buildRoleSelector(),
             const SizedBox(height: 14),
 
-            // ── Field: USERNAME ─────────────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Field: USERNAME Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             _buildUnderlineField(
+              fieldKey: _usernameFieldKey,
+              focusNode: _usernameFocusNode,
               controller: _usernameController,
               label: 'USERNAME',
               svgAsset: 'assets/svg_file/username.svg',
@@ -448,48 +622,67 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
             const SizedBox(height: 12),
 
-            // ── Field: MOBILE NUMBER ────────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Field: MOBILE NUMBER Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             _buildUnderlineField(
+              fieldKey: _phoneFieldKey,
+              focusNode: _phoneFocusNode,
               controller: _phoneController,
               label: 'MOBILE NUMBER',
               svgAsset: 'assets/svg_file/call.svg',
               iconWidth: 16,
               iconHeight: 20,
               keyboardType: TextInputType.phone,
-              validator: (v) {
-                if (v == null || v.trim().isEmpty) {
-                  return 'Please enter mobile number';
-                }
-                if (v.trim().length < 10) {
-                  return 'Enter a valid 10-digit mobile number';
-                }
-                return null;
-              },
+              inputFormatters: const [MobileInputFormatter()],
+              validator: (v) => AppMobileValidator.formValidator(
+                v,
+                ref.read(languageProvider),
+              ),
             ),
             const SizedBox(height: 12),
 
-            // ── Field: EMAIL ────────────────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Field: EMAIL Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             _buildUnderlineField(
+              fieldKey: _emailFieldKey,
+              focusNode: _emailFocusNode,
               controller: _emailController,
               label: 'EMAIL',
               svgAsset: 'assets/svg_file/mail.svg',
               iconWidth: 20,
               iconHeight: 14,
               keyboardType: TextInputType.emailAddress,
-              validator: (v) {
-                if (v == null || v.trim().isEmpty) {
-                  return 'Please enter your email';
-                }
-                if (!v.contains('@') || !v.contains('.')) {
-                  return 'Enter a valid email address';
-                }
-                return null;
-              },
+              validator: (v) => AppEmailValidator.formValidator(
+                v,
+                ref.read(languageProvider),
+              ),
             ),
+            if (_typoTracker.activeSuggestion != null)
+              EmailTypoSuggestionBanner(
+                suggestedEmail: _typoTracker.activeSuggestion!,
+                languageCode: ref.watch(languageProvider),
+                requiresAcknowledgement: _typoTracker.requiresAcknowledgement,
+                onUseSuggested: () {
+                  final suggested = _typoTracker.activeSuggestion!;
+                  setState(() {
+                    _emailController.text = suggested;
+                    _emailController.selection = TextSelection.collapsed(
+                      offset: suggested.length,
+                    );
+                    _typoTracker.evaluate(suggested);
+                  });
+                  _emailFieldKey.currentState?.validate();
+                },
+                onKeepOriginal: () {
+                  setState(() {
+                    _typoTracker.dismissCurrent(_emailController.text);
+                  });
+                },
+              ),
             const SizedBox(height: 12),
 
-            // ── Field: PASSWORD ─────────────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Field: PASSWORD Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             _buildUnderlineField(
+              fieldKey: _passwordFieldKey,
+              focusNode: _passwordFocusNode,
               controller: _passwordController,
               label: 'PASSWORD',
               svgAsset: 'assets/svg_file/password.svg',
@@ -509,25 +702,121 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                 onPressed: () =>
                     setState(() => _obscurePassword = !_obscurePassword),
               ),
-              validator: (v) {
-                if (v == null || v.isEmpty) {
-                  return 'Please enter password';
-                }
-                if (v.length < 6) {
-                  return 'Password must be at least 6 characters';
-                }
-                return null;
-              },
+              validator: (v) => AppPasswordValidator.formValidator(
+                v,
+                ref.read(languageProvider),
+              ),
+            ),
+            PasswordStrengthLine(
+              password: _passwordController.text,
+              languageCode: ref.watch(languageProvider),
             ),
             const SizedBox(height: 14),
 
-            // ── Manager-Specific Shop & Operating Model Setup ───────
-            if (_selectedRole == 'manager') ...[
-              _buildManagerShopSection(),
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Customer Profile Avatar / Gender Selection Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+            if (_selectedRole == 'customer') ...[
+              _buildCustomerGenderSection(),
               const SizedBox(height: 14),
             ],
 
-            // ── Terms & Privacy Checkbox ────────────────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Manager Next-Step Business Setup Hint Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+            if (_selectedRole == 'manager') ...[
+              InkWell(
+                key: const ValueKey('manager-business-setup-btn'),
+                onTap: () async {
+                  HapticFeedback.selectionClick();
+                  final existing = ref.read(businessProfileProvider);
+                  ref.read(businessProfileProvider.notifier).updateProfile(
+                        existing.copyWith(
+                          ownerName: _usernameController.text.trim(),
+                          email: _emailController.text.trim(),
+                          phone: _phoneController.text.trim(),
+                        ),
+                      );
+                  final completed = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          const VendorSetupScreen(returnToSignup: true),
+                    ),
+                  );
+                  if (completed == true && mounted) {
+                    setState(() => _businessSetupDone = true);
+                  }
+                },
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _businessSetupDone
+                        ? const Color(0xFFE8F5E9)
+                        : const Color(0xFFFFF6D6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _businessSetupDone
+                          ? const Color(0xFF4CAF50)
+                          : _brandBrown.withValues(alpha: 0.35),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _businessSetupDone
+                            ? Icons.check_circle_rounded
+                            : Icons.storefront_rounded,
+                        size: 20,
+                        color: _businessSetupDone
+                            ? const Color(0xFF2E7D32)
+                            : _brandBrown,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _businessSetupDone
+                                  ? 'Business Details Completed'
+                                  : 'Set Up Business Details',
+                              style: GoogleFonts.inter(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: _businessSetupDone
+                                    ? const Color(0xFF1B5E20)
+                                    : _brandBrown,
+                              ),
+                            ),
+                            Text(
+                              _businessSetupDone
+                                  ? 'Tap to edit your 3-step dairy & rate setup'
+                                  : 'Fill 3-step dairy, route & milk rate details',
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                color: _textBrown,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: _businessSetupDone
+                            ? const Color(0xFF2E7D32)
+                            : _brandBrown,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Terms & Privacy Checkbox Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -582,17 +871,37 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                 ),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
 
-            // ── Submit Action Button (At the very bottom) ───────────
+            if (authState.hasError) ...[
+              AuthErrorBanner(
+                error: authState.error!,
+                operation: AuthOperation.signUp,
+                onAction: (action) {
+                  if (action == AuthRecoveryAction.signIn) {
+                    context.go(AppRoutes.login);
+                  } else if (action == AuthRecoveryAction.tryAgain ||
+                      action == AuthRecoveryAction.retry) {
+                    _onSignUp();
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // â”€â”€ Submit Action Button (For Manager, activated after 3-step setup) â”€â”€
             SizedBox(
               width: double.infinity,
               height: 48,
               child: ElevatedButton(
-                onPressed: isLoading ? null : _onSignUp,
+                onPressed: (isLoading || !_areAllFieldsFilled)
+                    ? null
+                    : _onSignUp,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: _brandBrown,
                   foregroundColor: Colors.white,
+                  disabledBackgroundColor: _brandBrown.withValues(alpha: 0.35),
+                  disabledForegroundColor: Colors.white.withValues(alpha: 0.8),
                   elevation: 2,
                   shadowColor: _brandBrown.withValues(alpha: 0.35),
                   shape: RoundedRectangleBorder(
@@ -609,9 +918,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                         ),
                       )
                     : Text(
-                        _selectedRole == 'manager'
-                            ? 'REGISTER & LAUNCH DASHBOARD'
-                            : 'SIGN UP',
+                        'SIGN UP',
                         style: GoogleFonts.inter(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
@@ -623,7 +930,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
             const SizedBox(height: 10),
 
-            // ── Secondary Skip Button for Fast Testing ──────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Secondary Skip Button for Fast Testing Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             SizedBox(
               width: double.infinity,
               height: 40,
@@ -651,7 +958,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
             const SizedBox(height: 14),
 
-            // ── Footer: Already have account? Log In ────────────────
+            // Ã¢â€â‚¬Ã¢â€â‚¬ Footer: Already have account? Log In Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
             RichText(
               text: TextSpan(
                 text: 'Already have an account? ',
@@ -681,12 +988,12 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     );
   }
 
-  // ── Manager-Specific Shop & Operating Model Section Widget ─────────
-  Widget _buildManagerShopSection() {
+  // Ã¢â€â‚¬Ã¢â€â‚¬ Customer Profile Avatar / Gender Selection Section Widget Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+  Widget _buildCustomerGenderSection() {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFFAF6EE).withValues(alpha: 0.75),
+        color: const Color(0xFFFAF6EE).withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: _brandBrown.withValues(alpha: 0.25),
@@ -698,10 +1005,10 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
         children: [
           Row(
             children: [
-              const Icon(Icons.storefront_rounded, size: 18, color: _brandBrown),
+              const Icon(Icons.face_rounded, size: 18, color: _brandBrown),
               const SizedBox(width: 7),
               Text(
-                'Milk Booth & Business Details',
+                'Customer Profile Avatar',
                 style: GoogleFonts.fraunces(
                   fontSize: 14.5,
                   fontWeight: FontWeight.w700,
@@ -710,231 +1017,99 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          // Dairy / Shop Name
-          _buildUnderlineField(
-            controller: _dairyNameController,
-            label: 'DAIRY / SHOP NAME',
-            svgAsset: 'assets/svg_file/username.svg',
-            iconWidth: 16,
-            iconHeight: 16,
-          ),
           const SizedBox(height: 10),
-          // Address & Route Area
-          _buildUnderlineField(
-            controller: _addressController,
-            label: 'DAIRY ADDRESS & LOCALITY',
-            svgAsset: 'assets/svg_file/call.svg',
-            iconWidth: 15,
-            iconHeight: 18,
-          ),
-          const SizedBox(height: 12),
-
-          // Base Milk Rates Stepper Row
           Row(
             children: [
               Expanded(
-                child: _buildRateBox(
-                  label: 'Cow Rate',
-                  rate: _cowRate,
-                  color: const Color(0xFF2E7D32),
-                  onMinus: () {
-                    if (_cowRate > 20) setState(() => _cowRate -= 1);
-                  },
-                  onPlus: () {
-                    if (_cowRate < 150) setState(() => _cowRate += 1);
-                  },
+                child: _buildGenderOptionCard(
+                  gender: CustomerGender.female,
+                  label: 'Women Profile',
+                  asset: 'assets/svg_file/women profile.svg',
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
-                child: _buildRateBox(
-                  label: 'Buffalo Rate',
-                  rate: _buffaloRate,
-                  color: const Color(0xFF512DA8),
-                  onMinus: () {
-                    if (_buffaloRate > 20) setState(() => _buffaloRate -= 1);
-                  },
-                  onPlus: () {
-                    if (_buffaloRate < 150) setState(() => _buffaloRate += 1);
-                  },
+                child: _buildGenderOptionCard(
+                  gender: CustomerGender.male,
+                  label: 'Men Profile',
+                  asset: 'assets/svg_file/mens profile.svg',
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 12),
-
-          // UPI ID
-          _buildUnderlineField(
-            controller: _upiIdController,
-            label: 'UPI ID (FOR PAYMENTS)',
-            svgAsset: 'assets/svg_file/mail.svg',
-            iconWidth: 16,
-            iconHeight: 14,
-          ),
-          const SizedBox(height: 16),
-
-          // Distribution & Operating Model
-          Text(
-            'DISTRIBUTION / OPERATING MODEL',
-            style: GoogleFonts.inter(
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              color: _textBrown,
-              letterSpacing: 0.8,
-            ),
-          ),
-          const SizedBox(height: 8),
-
-          // Solo vs Multi-user Cards
-          _buildOperatingModelOption(
-            mode: BusinessOperatingMode.solo,
-            title: '🚴 Solo Milkman (Single Person)',
-            subtitle: 'I deliver milk myself • Tab 1 opens Active Delivery Routes directly.',
-          ),
-          const SizedBox(height: 8),
-          _buildOperatingModelOption(
-            mode: BusinessOperatingMode.team,
-            title: '👥 Multi-Staff (Team Mode)',
-            subtitle: 'I have delivery boys • Assign routes & monitor live team completion.',
           ),
         ],
       ),
     );
   }
 
-  Widget _buildRateBox({
+  Widget _buildGenderOptionCard({
+    required CustomerGender gender,
     required String label,
-    required double rate,
-    required Color color,
-    required VoidCallback onMinus,
-    required VoidCallback onPlus,
+    required String asset,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.8),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _brandBrown.withValues(alpha: 0.15)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              InkWell(
-                onTap: onMinus,
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding: const EdgeInsets.all(2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFAF6EE),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: _brandBrown.withValues(alpha: 0.3)),
-                  ),
-                  child: const Icon(Icons.remove, size: 14, color: _brandBrown),
-                ),
-              ),
-              Text(
-                '₹${rate.toStringAsFixed(0)}/L',
-                style: GoogleFonts.outfit(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: _brandBrown,
-                ),
-              ),
-              InkWell(
-                onTap: onPlus,
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding: const EdgeInsets.all(2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFAF6EE),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: _brandBrown.withValues(alpha: 0.3)),
-                  ),
-                  child: const Icon(Icons.add, size: 14, color: _brandBrown),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOperatingModelOption({
-    required BusinessOperatingMode mode,
-    required String title,
-    required String subtitle,
-  }) {
-    final isSelected = _operatingMode == mode;
+    final isSelected = _customerGender == gender;
     return InkWell(
       onTap: () {
         HapticFeedback.selectionClick();
-        setState(() => _operatingMode = mode);
+        setState(() => _customerGender = gender);
       },
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(14),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         decoration: BoxDecoration(
-          color: isSelected ? Colors.white : Colors.white.withValues(alpha: 0.4),
-          borderRadius: BorderRadius.circular(12),
+          color: isSelected ? _brandBrown : Colors.white.withValues(alpha: 0.9),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected ? _brandBrown : _brandBrown.withValues(alpha: 0.15),
-            width: isSelected ? 1.6 : 0.8,
+            color: isSelected
+                ? _brandBrown
+                : _borderBrown.withValues(alpha: 0.5),
+            width: isSelected ? 1.6 : 1.0,
           ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: _brandBrown.withValues(alpha: 0.15),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : null,
         ),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 18,
-              height: 18,
+              width: 32,
+              height: 32,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: isSelected ? _brandBrown : Colors.transparent,
-                border: Border.all(
-                  color: isSelected ? _brandBrown : const Color(0xFF8C7355),
-                  width: 1.5,
+                color: isSelected
+                    ? const Color(0xFFFFF3AB)
+                    : const Color(0xFFFAF6EE),
+              ),
+              child: ClipOval(
+                child: SvgPicture.asset(
+                  asset,
+                  fit: BoxFit.cover,
+                  colorFilter: ColorFilter.mode(
+                    isSelected ? _brandBrown : const Color(0xFF5A3E2B),
+                    BlendMode.srcIn,
+                  ),
                 ),
               ),
-              child: isSelected
-                  ? const Icon(Icons.check, size: 12, color: Colors.white)
-                  : null,
             ),
             const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: GoogleFonts.inter(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _brandBrown,
-                    ),
-                  ),
-                  Text(
-                    subtitle,
-                    style: GoogleFonts.inter(
-                      fontSize: 10.5,
-                      color: _textBrown,
-                      height: 1.2,
-                    ),
-                  ),
-                ],
+            Flexible(
+              child: Text(
+                label,
+                style: GoogleFonts.outfit(
+                  fontSize: 12,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                  color: isSelected ? const Color(0xFFFFF3AB) : _brandBrown,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
@@ -943,7 +1118,8 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     );
   }
 
-  // ── 3-Role Segmented Selector with Gooey Liquid Stretchy Physics ──
+
+  // Ã¢â€â‚¬Ã¢â€â‚¬ 3-Role Segmented Selector with Gooey Liquid Stretchy Physics Ã¢â€â‚¬Ã¢â€â‚¬
   Widget _buildRoleSelector() {
     _ensureAnimationInitialized();
 
@@ -970,7 +1146,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             borderRadius: BorderRadius.circular(16.4),
             child: Stack(
               children: [
-                // ── The Liquid Gooey Active Indicator Background ─────
+                // Ã¢â€â‚¬Ã¢â€â‚¬ The Liquid Gooey Active Indicator Background Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
                 AnimatedBuilder(
                   animation: _liquidAnimation!,
                   builder: (context, child) {
@@ -989,7 +1165,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                   },
                 ),
 
-                // ── Interactive Segments Row ─────────────────────────
+                // Ã¢â€â‚¬Ã¢â€â‚¬ Interactive Segments Row Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
                 Row(
                   children: [
                     _buildRoleSegment(
@@ -1010,9 +1186,10 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                       role: 'customer',
                       index: 2,
                       label: 'Customer',
-                      selectedAsset: 'assets/svg_file/milksplash_selected.svg',
+                      selectedAsset:
+                          'assets/images/customer_splash_selected.png',
                       unselectedAsset:
-                          'assets/svg_file/milksplash_unselected.svg',
+                          'assets/images/customer_splash_unselected.png',
                     ),
                   ],
                 ),
@@ -1024,7 +1201,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     );
   }
 
-  // ── Individual Role Segment with Dynamic Floating Buoy Transform ──
+  // Ã¢â€â‚¬Ã¢â€â‚¬ Individual Role Segment with Dynamic Floating Buoy Transform Ã¢â€â‚¬Ã¢â€â‚¬
   Widget _buildRoleSegment({
     required String role,
     required int index,
@@ -1059,11 +1236,17 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                     height: 28,
                     child: AnimatedSwitcher(
                       duration: const Duration(milliseconds: 250),
-                      child: SvgPicture.asset(
-                        currentAsset,
-                        key: ValueKey('${role}_$isSelected'),
-                        fit: BoxFit.contain,
-                      ),
+                      child: currentAsset.endsWith('.svg')
+                          ? SvgPicture.asset(
+                              currentAsset,
+                              key: ValueKey('${role}_$isSelected'),
+                              fit: BoxFit.contain,
+                            )
+                          : Image.asset(
+                              currentAsset,
+                              key: ValueKey('${role}_$isSelected'),
+                              fit: BoxFit.contain,
+                            ),
                     ),
                   ),
                 ),
@@ -1086,21 +1269,29 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     );
   }
 
-  // ── Custom Underline Input Field with Perfect Icon Alignment ─────
+  // Ã¢â€â‚¬Ã¢â€â‚¬ Custom Underline Input Field with Perfect Icon Alignment Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
   Widget _buildUnderlineField({
+    Key? fieldKey,
+    FocusNode? focusNode,
     required TextEditingController controller,
     required String label,
     required String svgAsset,
     required double iconWidth,
     required double iconHeight,
     TextInputType keyboardType = TextInputType.text,
+    List<TextInputFormatter>? inputFormatters,
     bool obscureText = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
   }) {
     return TextFormField(
+      key: fieldKey,
+      focusNode: focusNode,
       controller: controller,
+      autovalidateMode: AutovalidateMode.onUserInteraction,
+      onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
       keyboardType: keyboardType,
+      inputFormatters: inputFormatters,
       obscureText: obscureText,
       style: GoogleFonts.inter(
         fontSize: 13.5,
@@ -1153,7 +1344,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
     );
   }
 
-  // ── Email Verification Pending Card ───────────────────────────────
+  // Ã¢â€â‚¬Ã¢â€â‚¬ Email Verification Pending Card Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
   Widget _buildEmailSentCard() {
     return Container(
       decoration: BoxDecoration(
@@ -1190,26 +1381,56 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
             ),
           ),
           const SizedBox(height: 16),
-          Text(
-            'Check Your Email',
-            style: GoogleFonts.fraunces(
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              color: _brandBrown,
-            ),
-            textAlign: TextAlign.center,
+          Builder(
+            builder: (context) {
+              final lang = ref.watch(languageProvider);
+              final masked = InputNormalizer.maskEmail(_emailController.text);
+              return Column(
+                children: [
+                  Text(
+                    AppLocalizations.tr(lang, 'auth_verify_title'),
+                    style: GoogleFonts.fraunces(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      color: _brandBrown,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '${AppLocalizations.tr(lang, 'auth_verify_subtitle')}\n\n$masked',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      color: _textBrown,
+                      height: 1.4,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              );
+            },
           ),
-          const SizedBox(height: 10),
-          Text(
-            'We sent an activation link to\n${_emailController.text.trim()}\n\nClick the link to verify your account, then sign in.',
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              color: _textBrown,
-              height: 1.4,
+          const SizedBox(height: 20),
+          if (ref.watch(authNotifierProvider).hasError) ...[
+            AuthErrorBanner(
+              error: ref.watch(authNotifierProvider).error!,
+              operation: AuthOperation.resendVerification,
+              onAction: (_) => _onResendVerification(),
             ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
+            const SizedBox(height: 14),
+          ],
+          if (_resendInfoMessage != null) ...[
+            Text(
+              _resendInfoMessage!,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF2E7D32),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           SizedBox(
             width: double.infinity,
             height: 44,
@@ -1222,14 +1443,62 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
                   borderRadius: BorderRadius.circular(14),
                 ),
               ),
-              child: const Text('Go to Sign In'),
+              child: Text(
+                AppLocalizations.tr(
+                  ref.watch(languageProvider),
+                  'auth_verify_return_login',
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 40,
+            child: OutlinedButton(
+              onPressed: (_resendCooldown > 0 ||
+                      ref.watch(authNotifierProvider).isLoading)
+                  ? null
+                  : _onResendVerification,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: _brandBrown,
+                side: BorderSide(
+                  color: _brandBrown.withValues(alpha: 0.4),
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: Text(
+                _resendCooldown > 0
+                    ? '${AppLocalizations.tr(ref.watch(languageProvider), 'auth_resend_wait')} ${_resendCooldown}s'
+                    : AppLocalizations.tr(
+                        ref.watch(languageProvider),
+                        'auth_action_resend_verification',
+                      ),
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
           TextButton(
-            onPressed: () => setState(() => _emailSent = false),
+            onPressed: () {
+              ref.read(authNotifierProvider.notifier).clearError();
+              setState(() => _emailSent = false);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) {
+                  _emailFocusNode.requestFocus();
+                }
+              });
+            },
             child: Text(
-              'Use a different email',
+              AppLocalizations.tr(
+                ref.watch(languageProvider),
+                'auth_verify_change_email',
+              ),
               style: GoogleFonts.inter(
                 color: _brandBrown,
                 fontWeight: FontWeight.w600,
@@ -1242,9 +1511,9 @@ class _SignupScreenState extends ConsumerState<SignupScreen>
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ── LIQUID GOOEY STRETCH PAINTER ─────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
+// Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+// Ã¢â€â‚¬Ã¢â€â‚¬ LIQUID GOOEY STRETCH PAINTER Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+// Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 class LiquidIndicatorPainter extends CustomPainter {
   final int fromIndex;
   final int toIndex;

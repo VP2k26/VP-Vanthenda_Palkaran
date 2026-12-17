@@ -10,7 +10,7 @@ class GradientBackground extends StatelessWidget {
   const GradientBackground({
     super.key,
     required this.child,
-    this.textureOpacity = 0.45,
+    this.textureOpacity = 1.0,
   });
 
   @override
@@ -24,9 +24,12 @@ class GradientBackground extends StatelessWidget {
         children: [
           // SVG Pattern Texture overlay
           Positioned.fill(
-            child: SvgPicture.asset(
-              'assets/svg_file/pattern.svg',
-              fit: BoxFit.cover,
+            child: Opacity(
+              opacity: textureOpacity.clamp(0.0, 1.0),
+              child: SvgPicture.asset(
+                'assets/svg_file/pattern.svg',
+                fit: BoxFit.cover,
+              ),
             ),
           ),
           // Main Screen Content

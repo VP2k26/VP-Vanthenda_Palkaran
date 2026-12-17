@@ -20,6 +20,12 @@ class DeliveryModel {
   final String? vacationNote;
   final DateTime? deliveredAt;
   final String syncStatus; // 'Synced' | 'Pending' | 'Offline'
+  final bool isSkipped;
+  final String? skipReason;
+  final String? deliveryNote;
+  final double? deliveredQuantity;
+  final String? staffId;
+  final String? routeName;
 
   const DeliveryModel({
     required this.id,
@@ -41,13 +47,27 @@ class DeliveryModel {
     this.vacationNote,
     this.deliveredAt,
     this.syncStatus = 'Synced',
+    this.isSkipped = false,
+    this.skipReason,
+    this.deliveryNote,
+    this.deliveredQuantity,
+    this.staffId,
+    this.routeName,
   });
 
-  /// Total liters considering extra milk if requested and not on vacation
+  /// Total liters considering actual delivered/extra milk and vacation/skipped status
   double get effectiveQuantity {
-    if (isOnVacation) return 0.0;
-    return quantity + extraMilkQty;
+    if (isOnVacation || isSkipped) return 0.0;
+    return (deliveredQuantity ?? quantity) + extraMilkQty;
   }
+
+  /// True if a delivered stop had less milk delivered than scheduled
+  bool get isPartialDelivery =>
+      isDelivered &&
+      !isOnVacation &&
+      !isSkipped &&
+      deliveredQuantity != null &&
+      deliveredQuantity! < quantity;
 
   /// Total calculated price
   double get effectiveAmount {
@@ -76,6 +96,8 @@ class DeliveryModel {
         ? DateTime.parse(json['delivered_at'] as String)
         : null,
     syncStatus: json['sync_status'] as String? ?? 'Synced',
+    staffId: json['staff_id'] as String?,
+    routeName: json['route_name'] as String?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -98,6 +120,8 @@ class DeliveryModel {
     'vacation_note': vacationNote,
     'delivered_at': deliveredAt?.toIso8601String(),
     'sync_status': syncStatus,
+    'staff_id': staffId,
+    'route_name': routeName,
   };
 
   DeliveryModel copyWith({
@@ -120,6 +144,13 @@ class DeliveryModel {
     String? vacationNote,
     DateTime? deliveredAt,
     String? syncStatus,
+    bool? isSkipped,
+    String? skipReason,
+    String? deliveryNote,
+    double? deliveredQuantity,
+    String? staffId,
+    String? routeName,
+    bool clearStaffId = false,
   }) {
     return DeliveryModel(
       id: id ?? this.id,
@@ -141,6 +172,12 @@ class DeliveryModel {
       vacationNote: vacationNote ?? this.vacationNote,
       deliveredAt: deliveredAt ?? this.deliveredAt,
       syncStatus: syncStatus ?? this.syncStatus,
+      isSkipped: isSkipped ?? this.isSkipped,
+      skipReason: skipReason ?? this.skipReason,
+      deliveryNote: deliveryNote ?? this.deliveryNote,
+      deliveredQuantity: deliveredQuantity ?? this.deliveredQuantity,
+      staffId: clearStaffId ? null : (staffId ?? this.staffId),
+      routeName: routeName ?? this.routeName,
     );
   }
 }
@@ -212,6 +249,8 @@ class DeliveryRepository {
       streetNote: 'Start of 4th Main Road (Door 14/A)',
       deliveredAt: DateTime.now().subtract(const Duration(minutes: 42)),
       syncStatus: 'Synced',
+      staffId: 's-1',
+      routeName: 'Route 1 · 4th Main',
     ),
     DeliveryModel(
       id: 'del-2',
@@ -230,6 +269,8 @@ class DeliveryRepository {
       routeSequence: 2,
       streetNote: 'Next door on right (Door 14/B)',
       syncStatus: 'Synced',
+      staffId: 's-1',
+      routeName: 'Route 1 · 4th Main',
     ),
     DeliveryModel(
       id: 'del-3',
@@ -248,6 +289,8 @@ class DeliveryRepository {
       routeSequence: 3,
       streetNote: 'Opposite Corner House (Door 18)',
       syncStatus: 'Synced',
+      staffId: 's-1',
+      routeName: 'Route 1 · 4th Main',
     ),
     DeliveryModel(
       id: 'del-4',
@@ -264,6 +307,8 @@ class DeliveryRepository {
       routeSequence: 4,
       streetNote: 'Turn into 2nd Cross Street (Door 7)',
       syncStatus: 'Synced',
+      staffId: 's-1',
+      routeName: 'Route 1 · 4th Main',
     ),
     DeliveryModel(
       id: 'del-5',
@@ -282,6 +327,8 @@ class DeliveryRepository {
       routeSequence: 5,
       streetNote: 'Near Ganesh Temple (Door 55)',
       syncStatus: 'Synced',
+      staffId: 's-2',
+      routeName: 'Route 2 · 2nd Cross',
     ),
     DeliveryModel(
       id: 'del-6',
@@ -298,6 +345,8 @@ class DeliveryRepository {
       routeSequence: 6,
       streetNote: 'End of 2nd Cross (Door 108)',
       syncStatus: 'Synced',
+      staffId: 's-2',
+      routeName: 'Route 2 · 2nd Cross',
     ),
     // Evening Shift
     DeliveryModel(
@@ -315,6 +364,8 @@ class DeliveryRepository {
       routeSequence: 1,
       streetNote: '4th Main Road (Door 14/A)',
       syncStatus: 'Synced',
+      staffId: 's-1',
+      routeName: 'Route 1 · 4th Main',
     ),
     DeliveryModel(
       id: 'del-8',
@@ -331,6 +382,8 @@ class DeliveryRepository {
       routeSequence: 2,
       streetNote: '2nd Cross Street (Door 7)',
       syncStatus: 'Synced',
+      staffId: 's-1',
+      routeName: 'Route 1 · 4th Main',
     ),
   ];
 
@@ -361,9 +414,89 @@ class DeliveryRepository {
       final current = _routeDeliveries[index].isDelivered;
       _routeDeliveries[index] = _routeDeliveries[index].copyWith(
         isDelivered: !current,
+        isSkipped: false,
         deliveredAt: !current ? DateTime.now() : null,
         syncStatus: 'Synced',
       );
+    }
+  }
+
+  /// Record detailed delivery entry (actual qty, extra qty, status, skip reason, notes)
+  Future<void> recordDeliveryDetails({
+    required String deliveryId,
+    required double deliveredQuantity,
+    required double extraMilkQty,
+    required bool isDelivered,
+    required bool isSkipped,
+    required bool isOnVacation,
+    String? skipReason,
+    String? deliveryNote,
+  }) async {
+    final index = _routeDeliveries.indexWhere((d) => d.id == deliveryId);
+    if (index != -1) {
+      final item = _routeDeliveries[index];
+      final effectiveLiters =
+          (isOnVacation || isSkipped) ? 0.0 : (deliveredQuantity + extraMilkQty);
+      _routeDeliveries[index] = item.copyWith(
+        deliveredQuantity: deliveredQuantity,
+        extraMilkQty: extraMilkQty,
+        isExtraMilk: extraMilkQty > 0,
+        isDelivered: isDelivered,
+        isSkipped: isSkipped,
+        isOnVacation: isOnVacation,
+        skipReason: skipReason,
+        deliveryNote: deliveryNote,
+        totalAmount: effectiveLiters * item.pricePerLiter,
+        deliveredAt: isDelivered ? DateTime.now() : null,
+        syncStatus: 'Pending',
+      );
+    }
+  }
+
+  /// Assign or reassign a single stop to a staff member and/or route name.
+  Future<void> assignStopToStaff({
+    required String deliveryId,
+    String? staffId,
+    String? routeName,
+  }) async {
+    final index = _routeDeliveries.indexWhere((d) => d.id == deliveryId);
+    if (index != -1) {
+      _routeDeliveries[index] = _routeDeliveries[index].copyWith(
+        staffId: staffId,
+        clearStaffId: staffId == null,
+        routeName: routeName ?? _routeDeliveries[index].routeName,
+        syncStatus: 'Pending',
+      );
+    }
+  }
+
+  /// Bulk assign/reassign multiple stops to a staff member and/or route name.
+  Future<void> assignStopsToStaff({
+    required List<String> deliveryIds,
+    String? staffId,
+    String? routeName,
+  }) async {
+    for (final id in deliveryIds) {
+      await assignStopToStaff(
+        deliveryId: id,
+        staffId: staffId,
+        routeName: routeName,
+      );
+    }
+  }
+
+  /// Update sequential route order (1..N) for the given ordered stop IDs.
+  Future<void> reorderRouteStops(List<String> orderedDeliveryIds) async {
+    for (int i = 0; i < orderedDeliveryIds.length; i++) {
+      final index = _routeDeliveries.indexWhere(
+        (d) => d.id == orderedDeliveryIds[i],
+      );
+      if (index != -1) {
+        _routeDeliveries[index] = _routeDeliveries[index].copyWith(
+          routeSequence: i + 1,
+          syncStatus: 'Pending',
+        );
+      }
     }
   }
 

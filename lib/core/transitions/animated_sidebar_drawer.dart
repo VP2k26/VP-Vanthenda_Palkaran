@@ -103,6 +103,12 @@ class _AnimatedSidebarDrawerState extends State<AnimatedSidebarDrawer>
       route: AppRoutes.vacation,
     ),
     _DrawerMenuItem(
+      title: 'Notifications',
+      subtitle: 'Live business alerts & updates',
+      icon: Icons.notifications_active_rounded,
+      route: AppRoutes.managerNotifications,
+    ),
+    _DrawerMenuItem(
       title: 'Extra Milk Requests',
       subtitle: 'Urgent extra milk requests',
       icon: Icons.bolt_rounded,
@@ -164,10 +170,7 @@ class _AnimatedSidebarDrawerState extends State<AnimatedSidebarDrawer>
             borderRadius: const BorderRadius.horizontal(
               right: Radius.circular(28),
             ),
-            border: Border.all(
-              color: const Color(0x334A2E18),
-              width: 1.2,
-            ),
+            border: Border.all(color: const Color(0x334A2E18), width: 1.2),
             boxShadow: const [
               BoxShadow(
                 color: Color(0x22000000),
@@ -322,8 +325,9 @@ class _AnimatedSidebarDrawerState extends State<AnimatedSidebarDrawer>
                                             fontSize: 10.5,
                                             fontWeight: FontWeight.w500,
                                             color: isSelected
-                                                ? const Color(0xFFFFF3AB)
-                                                    .withValues(alpha: 0.8)
+                                                ? const Color(
+                                                    0xFFFFF3AB,
+                                                  ).withValues(alpha: 0.8)
                                                 : const Color(0xFF6E5647),
                                           ),
                                           maxLines: 1,

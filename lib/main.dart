@@ -1,44 +1,97 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:hive_flutter/hive_flutter.dart';
-
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
-
 import 'core/config/app_config.dart';
+import 'core/database/hive_service.dart';
+import 'core/database/supabase_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/routing/app_router.dart';
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+/// Holds any non-null local initialization error so SplashScreen can offer a
+/// controlled Retry recovery UI instead of hanging on the native launch screen.
+final startupInitErrorProvider = StateProvider<String?>((ref) => null);
 
-  // Load environment variables
-  await dotenv.load(fileName: ".env");
+Future<String?> initializeEssentialAppServices() async {
+  final sw = Stopwatch()..start();
+  if (kDebugMode) {
+    debugPrint('[STARTUP] Application initialization started');
+  }
 
-  // Initialize Supabase and Hive in parallel for fast launch
+  try {
+    await dotenv.load(fileName: ".env");
+  } catch (e) {
+    if (kDebugMode) {
+      debugPrint('[STARTUP] Env load warning: ${e.runtimeType}');
+    }
+  }
+
+  String? localError;
   await Future.wait([
-    Supabase.initialize(
-      url: AppConfig.supabaseUrl,
-      anonKey: AppConfig.supabaseAnonKey,
-    ),
     () async {
-      await Hive.initFlutter();
-      await Future.wait([
-        Hive.openBox(AppConfig.hiveDeliveriesBox),
-        Hive.openBox(AppConfig.hiveCustomersBox),
-        Hive.openBox(AppConfig.hiveSettingsBox),
-      ]);
+      try {
+        await HiveService.init();
+        if (kDebugMode) {
+          debugPrint(
+            '[HIVE] Required boxes opened (${sw.elapsedMilliseconds}ms)',
+          );
+        }
+      } catch (e) {
+        localError = 'local_storage_init_failed';
+        if (kDebugMode) {
+          debugPrint('[HIVE] Initialization failed: ${e.runtimeType}');
+        }
+      }
+    }(),
+    () async {
+      if (SupabaseService.isInitialized) return;
+      try {
+        if (AppConfig.supabaseUrl.isNotEmpty &&
+            AppConfig.supabaseAnonKey.isNotEmpty) {
+          await Supabase.initialize(
+            url: AppConfig.supabaseUrl,
+            anonKey: AppConfig.supabaseAnonKey,
+          ).timeout(const Duration(seconds: 6));
+          if (kDebugMode) {
+            debugPrint(
+              '[STARTUP] Supabase initialized (${sw.elapsedMilliseconds}ms)',
+            );
+          }
+        }
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[STARTUP] Supabase init warning: ${e.runtimeType}');
+        }
+      }
     }(),
   ]);
 
-  // Initialize Firebase in background so it never freezes main UI startup
+  // Initialize Firebase in background so it never blocks first frame
   Firebase.initializeApp().catchError((e) {
-    debugPrint('Firebase init error: $e');
+    if (kDebugMode) {
+      debugPrint('[STARTUP] Firebase init warning: ${e.runtimeType}');
+    }
     return null as dynamic;
   });
 
-  runApp(const ProviderScope(child: VanthendaPaalkaranApp()));
+  if (kDebugMode) {
+    debugPrint('[STARTUP] Core init finished in ${sw.elapsedMilliseconds}ms');
+  }
+  return localError;
+}
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final initError = await initializeEssentialAppServices();
+
+  runApp(
+    ProviderScope(
+      overrides: [startupInitErrorProvider.overrideWith((ref) => initError)],
+      child: const VanthendaPaalkaranApp(),
+    ),
+  );
 }
 
 class VanthendaPaalkaranApp extends ConsumerWidget {
@@ -53,6 +106,17 @@ class VanthendaPaalkaranApp extends ConsumerWidget {
       theme: AppTheme.lightTheme,
       routerConfig: router,
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () {
+          final currentFocus = FocusScope.of(context);
+          if (!currentFocus.hasPrimaryFocus &&
+              currentFocus.focusedChild != null) {
+            FocusManager.instance.primaryFocus?.unfocus();
+          }
+        },
+        child: child ?? const SizedBox.shrink(),
+      ),
     );
   }
 }

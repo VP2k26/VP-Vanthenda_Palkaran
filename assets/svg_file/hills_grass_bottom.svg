@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 76" preserveAspectRatio="none" fill="none">
+  <!-- Back hill -->
+  <path d="M0 34 Q100 11 220 36 Q328 57 400 27 L400 76 L0 76 Z" fill="#CDE29F"/>
+  <!-- Front hill -->
+  <path d="M0 55 Q140 34 272 55 Q352 65 400 47 L400 76 L0 76 Z" fill="#9EC762"/>
+  <!-- Left grass blades -->
+  <path d="M10 76 Q14 21 19 14 Q16 42 19 76 Z" fill="#7CB342"/>
+  <path d="M22 76 Q26 24 31 16 Q28 44 31 76 Z" fill="#689F38"/>
+  <path d="M34 76 Q38 30 43 22 Q40 48 43 76 Z" fill="#7CB342"/>
+  <!-- Right grass blades -->
+  <path d="M358 76 Q362 28 367 20 Q364 46 367 76 Z" fill="#7CB342"/>
+  <path d="M370 76 Q374 22 379 14 Q376 42 379 76 Z" fill="#689F38"/>
+  <path d="M382 76 Q386 28 391 20 Q388 46 391 76 Z" fill="#7CB342"/>
+</svg>

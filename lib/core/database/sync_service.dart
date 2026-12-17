@@ -2,6 +2,8 @@ import 'dart:developer';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'hive_service.dart';
+import '../config/app_config.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 final syncServiceProvider = Provider<SyncService>((ref) {
   return SyncService(Supabase.instance.client);
@@ -23,6 +25,7 @@ class SyncService {
   }
 
   Future<void> _syncDeliveries() async {
+    if (!Hive.isBoxOpen(AppConfig.hiveDeliveriesBox)) return;
     final box = HiveService.deliveriesBox;
     final pendingDeliveries = box.values.where((d) => d.syncStatus != 'Synced').toList();
 

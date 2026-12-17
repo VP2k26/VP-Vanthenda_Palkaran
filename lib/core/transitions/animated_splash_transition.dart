@@ -34,6 +34,7 @@ class _AnimatedSplashTransitionState extends State<AnimatedSplashTransition>
   late final Animation<double> _logoScaleAnimation;
 
   bool _isAnimationStarted = false;
+  bool _hasCompleted = false;
 
   @override
   void initState() {
@@ -60,6 +61,25 @@ class _AnimatedSplashTransitionState extends State<AnimatedSplashTransition>
         curve: AppTransitions.defaultCurve,
       ),
     );
+
+    // Safety fallback: if Lottie fails to load or onLoaded never fires,
+    // still reveal the logo and complete splash without freezing.
+    Future.delayed(
+      widget.backgroundDuration + widget.holdDuration + const Duration(milliseconds: 600),
+      () {
+        if (!mounted || _hasCompleted) return;
+        if (!_isAnimationStarted) {
+          _logoController.forward();
+        }
+        _notifyCompleteOnce();
+      },
+    );
+  }
+
+  void _notifyCompleteOnce() {
+    if (_hasCompleted || !mounted) return;
+    _hasCompleted = true;
+    widget.onAnimationComplete?.call();
   }
 
   @override
@@ -84,14 +104,9 @@ class _AnimatedSplashTransitionState extends State<AnimatedSplashTransition>
     });
 
     // Hold briefly after wave settles, then smoothly transition
-    Future.delayed(
-      widget.backgroundDuration + widget.holdDuration,
-      () {
-        if (mounted) {
-          widget.onAnimationComplete?.call();
-        }
-      },
-    );
+    Future.delayed(widget.backgroundDuration + widget.holdDuration, () {
+      _notifyCompleteOnce();
+    });
   }
 
   @override
@@ -130,13 +145,16 @@ class _AnimatedSplashTransitionState extends State<AnimatedSplashTransition>
                   onLoaded: _onLottieLoaded,
                   fit: BoxFit.cover,
                   filterQuality: FilterQuality.medium,
-                  errorBuilder: (context, error, stackTrace) => Center(
-                    child: Text(
-                      'Error loading splash animation: $error',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.red),
-                    ),
-                  ),
+                  errorBuilder: (context, error, stackTrace) {
+                    if (!_isAnimationStarted) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
+                        _logoController.forward();
+                        Future.delayed(widget.logoFadeDuration, _notifyCompleteOnce);
+                      });
+                    }
+                    return const SizedBox.shrink();
+                  },
                 ),
               ),
             ),

@@ -55,6 +55,13 @@ dependencies:
   url_launcher: ^6.3.2
   flutter_svg: ^2.0.10+1
   qr_flutter: ^4.1.0
+  email_validator: ^3.0.0
+  phone_numbers_parser: ^9.2.6
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
+  geolocator: ^14.1.2
+  geocoding: ^5.0.1
+  http: ^1.7.0
 
 
 dev_dependencies:

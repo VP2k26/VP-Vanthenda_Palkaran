@@ -47,13 +47,10 @@ class ManagerScaffold extends StatelessWidget {
     ));
 
     return Scaffold(
-      backgroundColor: const Color(0xFFFAF6EE),
-      extendBody: true,
+      backgroundColor: Colors.transparent,
+      extendBody: false,
       floatingActionButton: floatingActionButton,
-      bottomNavigationBar: bottomNavigationBar ??
-          (currentNavIndex != null
-              ? AnimatedBottomBar(currentIndex: currentNavIndex!)
-              : null),
+      bottomNavigationBar: bottomNavigationBar,
       body: GradientBackground(
         child: SafeArea(
           top: false,
